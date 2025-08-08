@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Perfect Loop</title>
+  <style>
+    :root {
+      --bg: #0b0f14;
+      --fg: #e9eef4;
+      --muted: #94a3b8;
+      --accent: #6ee7ff;
+      --good: #7cf58a;
+      --warn: #ffd166;
+      --bad: #ff6b6b;
+      --perfect: #c084fc;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0; background: radial-gradient(1200px 800px at 50% 60%, #0f1621 0%, var(--bg) 50%);
+      color: var(--fg); font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji";
+      display: grid; grid-template-rows: auto 1fr auto; min-height: 100%;
+    }
+    header, footer { padding: 10px 14px; display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+    header { backdrop-filter: blur(4px); background: rgba(15,22,33,.35); border-bottom: 1px solid #1f2a3a; }
+    footer { backdrop-filter: blur(4px); background: rgba(15,22,33,.25); border-top: 1px solid #1f2a3a; font-size: 12px; color: var(--muted); }
+    .brand { font-weight: 700; letter-spacing: .5px; }
+    .btn { background: #162235; color: var(--fg); border: 1px solid #24324a; padding: 8px 12px; border-radius: 10px; cursor: pointer; font-weight: 600; }
+    .btn:hover { background: #1b2a42; }
+    .btn.primary { background: linear-gradient(180deg, #1e324e, #15263c); border-color: #284162; }
+    .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .stat { padding: 6px 10px; background: #101827; border: 1px solid #1e2b40; border-radius: 10px; font-size: 13px; }
+    .stat strong { font-size: 16px; }
+
+    #wrap { position: relative; display: grid; place-items: center; }
+    canvas { width: min(96vw, 800px); height: min(96vw, 800px); max-width: 800px; max-height: 800px; aspect-ratio: 1; display: block; }
+
+    #overlay { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
+    .card { pointer-events: auto; background: rgba(12,18,28,.9); border: 1px solid #25344e; border-radius: 16px; padding: 18px; width: min(94vw, 560px); box-shadow: 0 10px 30px rgba(0,0,0,.35); }
+    .card h2 { margin: 0 0 10px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(160px,1fr)); gap: 10px; }
+    .select, select { background: #0f1623; color: var(--fg); border: 1px solid #22314c; padding: 10px; border-radius: 10px; }
+
+    .pulse { animation: pulse .4s ease; }
+    @keyframes pulse { 0% { transform: scale(1); } 60% { transform: scale(1.02); } 100% { transform: scale(1); } }
+    .shake { animation: shake .18s linear; }
+    @keyframes shake { 0%,100% { transform: translateX(0); } 25% { transform: translateX(-3px);} 75% { transform: translateX(3px);} }
+
+    .hint { color: var(--muted); font-size: 12px; }
+    a { color: var(--accent); text-decoration: none; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="row">
+      <div class="brand">Perfect Loop</div>
+      <div class="stat">Score: <strong id="score">0</strong></div>
+      <div class="stat">Streak: <strong id="streak">0</strong></div>
+      <div class="stat">Mult: <strong id="mult">x1</strong></div>
+      <div class="stat">Best: <strong id="best">0</strong></div>
+      <div class="stat">Mode: <strong id="modeLabel">Endless</strong></div>
+      <div class="stat" id="timerWrap" style="display:none;">Time: <strong id="timer">60.0</strong></div>
+    </div>
+    <div class="row">
+      <button id="btnFire" class="btn primary" title="Space / Click">HIT</button>
+      <button id="btnRetry" class="btn">Retry</button>
+      <select id="mode" class="select">
+        <option value="endless">Endless</option>
+        <option value="sprint">60s Sprint</option>
+      </select>
+      <button id="btnSettings" class="btn">Settings</button>
+    </div>
+  </header>
+
+  <div id="wrap">
+    <canvas id="c" width="900" height="900"></canvas>
+    <div id="overlay" style="display:none;"></div>
+  </div>
+
+  <footer>
+    <div>Space or click to hit as the orb enters the target arc. Perfect center hits score extra.</div>
+    <div class="row">
+      <label style="display:flex;gap:6px;align-items:center;font-size:12px;">
+        <input type="checkbox" id="soundToggle" checked> Sound
+      </label>
+    </div>
+  </footer>
+
+  <script>
+  ;(() => {
+    const $ = sel => document.querySelector(sel);
+    const c = $('#c');
+    const ctx = c.getContext('2d');
+    const scoreEl = $('#score');
+    const streakEl = $('#streak');
+    const multEl = $('#mult');
+    const bestEl = $('#best');
+    const modeSel = $('#mode');
+    const modeLabel = $('#modeLabel');
+    const timerWrap = $('#timerWrap');
+    const timerEl = $('#timer');
+    const overlay = $('#overlay');
+
+    let W = c.width, H = c.height, CX = W/2, CY = H/2, R = Math.min(W,H)*0.33;
+
+    // Audio
+    let audioCtx; let soundOn = true;
+    const soundToggle = $('#soundToggle');
+    soundToggle.addEventListener('change', () => { soundOn = soundToggle.checked; });
+    function beep(freq=880, dur=0.07, type='sine', gain=0.06){
+      if (!soundOn) return;
+      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain(); g.gain.value = gain; o.type = type; o.frequency.value = freq; o.connect(g); g.connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime + dur);
+    }
+
+    const store = {
+      get best(){ return Number(localStorage.getItem('pl_best')||0); },
+      set best(v){ localStorage.setItem('pl_best', String(v)); }
+    }
+    bestEl.textContent = store.best;
+
+    // Game state
+    const State = {
+      score: 0,
+      streak: 0,
+      mult: 1,
+      hits: 0,
+      misses: 0,
+      over: false,
+      mode: 'endless',
+      sprintTime: 60,
+      arcCenter: Math.PI * 0.25,
+      arcSize: deg2rad(40),
+      orbAngle: 0,
+      orbSpeed: deg2rad(90), // deg/sec
+      direction: 1,
+      lastTime: 0,
+      perfectWindow: deg2rad(6), // ±3°
+      nearWindow: deg2rad(12),   // ±6°
+      levelPulse: 0,
+    };
+
+    function reset(mode='endless'){
+      State.score = 0; State.streak = 0; State.mult = 1; State.hits = 0; State.misses = 0; State.over = false;
+      State.mode = mode; State.sprintTime = 60; State.arcCenter = rand(0, Math.PI*2); State.arcSize = deg2rad(40);
+      State.orbAngle = rand(0, Math.PI*2); State.orbSpeed = deg2rad(90); State.direction = Math.random()<0.5?-1:1;
+      State.perfectWindow = deg2rad(6); State.nearWindow = deg2rad(12);
+      State.levelPulse = 0; State.lastTime = performance.now();
+      modeLabel.textContent = mode==='sprint' ? '60s Sprint' : 'Endless';
+      timerWrap.style.display = mode==='sprint' ? 'inline-flex':'none';
+      updateHUD();
+      overlay.style.display='none';
+    }
+
+    function updateHUD(){
+      scoreEl.textContent = State.score;
+      streakEl.textContent = State.streak;
+      multEl.textContent = 'x'+State.mult;
+      bestEl.textContent = store.best;
+      if (State.mode==='sprint') timerEl.textContent = State.sprintTime.toFixed(1);
+    }
+
+    function deg2rad(d){ return d*Math.PI/180; }
+    function clamp(v,a,b){ return Math.max(a, Math.min(b,v)); }
+    function rand(a,b){ return a + Math.random()*(b-a); }
+    function angleDelta(a,b){ let d = Math.atan2(Math.sin(a-b), Math.cos(a-b)); return d; }
+
+    function fire(){
+      if (State.over) return;
+      const d = angleDelta(State.orbAngle, State.arcCenter);
+      const ad = Math.abs(d);
+      if (ad <= State.perfectWindow/2){
+        // Perfect
+        const base = 10; const bonus = 10; const pts = (base+bonus)*State.mult;
+        State.score += pts; State.streak++; State.hits++;
+        if (State.streak%5===0) State.mult = Math.min(10, State.mult+1);
+        pulse('perfect');
+        beep(1200, .09, 'triangle', .08);
+        onMilestones();
+      } else if (ad <= State.nearWindow/2){
+        // Near
+        const pts = 6*State.mult; State.score += pts; State.streak++; State.hits++;
+        if (State.streak%5===0) State.mult = Math.min(10, State.mult+1);
+        pulse('hit');
+        beep(900, .07, 'square', .06);
+        onMilestones();
+      } else {
+        // Miss
+        State.misses++;
+        State.streak = 0; State.mult = 1;
+        pulse('miss');
+        beep(220, .1, 'sine', .07);
+        if (State.mode==='endless' && State.misses>=3) return gameOver('Three misses');
+      }
+      updateHUD();
+    }
+
+    function onMilestones(){
+      // Ramp difficulty every 20 hits
+      if (State.hits>0 && State.hits%20===0){
+        State.arcSize = clamp(State.arcSize - deg2rad(rand(2,3)), deg2rad(14), deg2rad(120));
+        const speedUp = deg2rad(rand(10,18));
+        State.orbSpeed = clamp(State.orbSpeed + speedUp, deg2rad(90), deg2rad(520));
+        if (Math.random() < 0.6) State.direction *= -1;
+        State.levelPulse = 1; // for UI pulse
+      }
+    }
+
+    function gameOver(reason){
+      State.over = true;
+      if (State.score > store.best){ store.best = State.score; }
+      updateHUD();
+      showOverlay(`<div class="card">
+        <h2>Run Over</h2>
+        <p class="hint">${reason}</p>
+        <div class="grid" style="margin:10px 0;">
+          <div class="stat">Score<br><strong>${State.score}</strong></div>
+          <div class="stat">Best<br><strong>${store.best}</strong></div>
+          <div class="stat">Hits<br><strong>${State.hits}</strong></div>
+          <div class="stat">Misses<br><strong>${State.misses}</strong></div>
+        </div>
+        <div class="row" style="justify-content:flex-end;">
+          <button class="btn" id="ovRetry">Retry</button>
+        </div>
+      </div>`);
+      $('#ovRetry').addEventListener('click', () => reset(State.mode));
+    }
+
+    function showOverlay(html){ overlay.innerHTML = html; overlay.style.display='grid'; }
+
+    // Settings overlay
+    $('#btnSettings').addEventListener('click', () => {
+      showOverlay(`<div class="card">
+        <h2>Settings</h2>
+        <div class="grid">
+          <label class="stat">Arc Size
+            <input id="arcSize" type="range" min="14" max="60" value="${Math.round(State.arcSize*180/Math.PI)}" />
+          </label>
+          <label class="stat">Speed (deg/s)
+            <input id="speed" type="range" min="60" max="420" value="${Math.round(State.orbSpeed*180/Math.PI)}" />
+          </label>
+        </div>
+        <p class="hint">Settings affect the current run immediately.
+        </p>
+        <div class="row" style="justify-content:flex-end;">
+          <button class="btn" id="closeSettings">Close</button>
+        </div>
+      </div>`);
+      $('#arcSize').addEventListener('input', e=>{ State.arcSize = deg2rad(Number(e.target.value)); });
+      $('#speed').addEventListener('input', e=>{ State.orbSpeed = deg2rad(Number(e.target.value)); });
+      $('#closeSettings').addEventListener('click', ()=> overlay.style.display='none');
+    });
+
+    $('#btnFire').addEventListener('click', fire);
+    $('#btnRetry').addEventListener('click', ()=> reset(State.mode));
+    modeSel.addEventListener('change', ()=> reset(modeSel.value));
+    window.addEventListener('keydown', e=>{
+      if (e.code==='Space' || e.key===' ') { e.preventDefault(); fire(); }
+      if (e.key==='r') reset(State.mode);
+    });
+    window.addEventListener('click', e=>{ if (overlay.style.display==='grid') overlay.style.display='none'; });
+
+    // Main loop
+    function frame(t){
+      const dt = Math.min(0.033, (t - State.lastTime)/1000); State.lastTime = t;
+      if (!State.over){
+        State.orbAngle += State.direction * State.orbSpeed * dt;
+        // wrap
+        if (State.orbAngle>Math.PI*2) State.orbAngle-=Math.PI*2; if (State.orbAngle<0) State.orbAngle+=Math.PI*2;
+        if (Math.random()<0.0015) State.arcCenter = rand(0, Math.PI*2); // occasional phase shift
+        if (State.mode==='sprint'){
+          State.sprintTime -= dt;
+          if (State.sprintTime <= 0){ return gameOver('Time up'); }
+        }
+        if (State.levelPulse>0){ State.levelPulse = Math.max(0, State.levelPulse - dt*1.8); }
+      }
+      draw();
+      requestAnimationFrame(frame);
+    }
+
+    function pulse(kind){
+      const header = document.querySelector('header');
+      header.classList.remove('pulse','shake');
+      void header.offsetWidth; // reflow
+      if (kind==='miss') header.classList.add('shake'); else header.classList.add('pulse');
+    }
+
+    function draw(){
+      ctx.clearRect(0,0,W,H);
+      // background subtle grid
+      ctx.save();
+      ctx.translate(CX, CY);
+
+      // ring background
+      ctx.beginPath(); ctx.arc(0,0,R+40,0,Math.PI*2); ctx.strokeStyle = 'rgba(120,160,220,0.08)'; ctx.lineWidth = 30; ctx.stroke();
+
+      // target arc
+      const arcStart = State.arcCenter - State.arcSize/2;
+      const arcEnd   = State.arcCenter + State.arcSize/2;
+      ctx.beginPath(); ctx.arc(0,0,R, arcStart, arcEnd);
+      const arcGrad = ctx.createLinearGradient(Math.cos(arcStart)*R, Math.sin(arcStart)*R, Math.cos(arcEnd)*R, Math.sin(arcEnd)*R);
+      arcGrad.addColorStop(0, 'rgba(110,231,255,0.15)');
+      arcGrad.addColorStop(0.5, 'rgba(110,231,255,0.45)');
+      arcGrad.addColorStop(1, 'rgba(110,231,255,0.15)');
+      ctx.strokeStyle = arcGrad; ctx.lineWidth = 22; ctx.lineCap='round'; ctx.stroke();
+
+      // perfect window indicator
+      ctx.beginPath();
+      ctx.arc(0,0,R, State.arcCenter - State.perfectWindow/2, State.arcCenter + State.perfectWindow/2);
+      ctx.strokeStyle = 'rgba(192,132,252,0.9)'; ctx.lineWidth = 6; ctx.stroke();
+
+      // orbiter path ring
+      ctx.beginPath(); ctx.arc(0,0,R,0,Math.PI*2); ctx.strokeStyle = 'rgba(255,255,255,0.07)'; ctx.lineWidth = 2; ctx.stroke();
+
+      // orbiter
+      const ox = Math.cos(State.orbAngle)*R; const oy = Math.sin(State.orbAngle)*R;
+      const grad = ctx.createRadialGradient(ox, oy, 2, ox, oy, 14);
+      grad.addColorStop(0, 'rgba(255,255,255,0.95)');
+      grad.addColorStop(1, 'rgba(124,245,138,0.55)');
+      ctx.beginPath(); ctx.fillStyle = grad; ctx.shadowColor = 'rgba(124,245,138,0.55)'; ctx.shadowBlur = 12; ctx.arc(ox, oy, 8, 0, Math.PI*2); ctx.fill();
+      ctx.shadowBlur = 0;
+
+      // rotating tick marks
+      ctx.save(); ctx.rotate(-Math.PI/2);
+      for (let i=0;i<60;i++){
+        const a = i/60 * Math.PI*2;
+        const inner = R-26, outer = R-18;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a)*inner, Math.sin(a)*inner);
+        ctx.lineTo(Math.cos(a)*outer, Math.sin(a)*outer);
+        ctx.strokeStyle = 'rgba(255,255,255,0.06)'; ctx.lineWidth = (i%5===0?2:1);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // multiplier vignette pulse
+      if (State.levelPulse>0){
+        ctx.beginPath(); ctx.arc(0,0,R+70,0,Math.PI*2);
+        ctx.strokeStyle = `rgba(110,231,255,${State.levelPulse*0.5})`;
+        ctx.lineWidth = 20; ctx.stroke();
+      }
+
+      // HUD center text
+      ctx.fillStyle = 'rgba(180,200,220,0.8)';
+      ctx.font = '600 22px ui-sans-serif, system-ui';
+      ctx.textAlign = 'center';
+      ctx.fillText(`x${State.mult}`, 0, 8);
+
+      ctx.restore();
+    }
+
+    // Responsive canvas backing store
+    function resize(){
+      const rect = c.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1; c.width = Math.floor(rect.width * dpr); c.height = Math.floor(rect.height * dpr);
+      ctx.setTransform(dpr,0,0,dpr,0,0); // draw in CSS pixels
+      W = c.width/dpr; H = c.height/dpr; CX = W/2; CY = H/2; R = Math.min(W,H)*0.33;
+    }
+    window.addEventListener('resize', resize);
+
+    // Start
+    resize();
+    reset('endless');
+    requestAnimationFrame(t=>{ State.lastTime=t; requestAnimationFrame(frame); });
+  })();
+  </script>
+</body>
+</html>
